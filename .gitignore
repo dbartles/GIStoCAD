@@ -1,0 +1,22 @@
+# Test data and project files — not for public distribution
+TestData/
+QGIS_Project/
+
+# Claude Code session files
+.claude/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Editor and OS artefacts
+*.swp
+*~
+\#*\#
+.DS_Store
+Thumbs.db
+
+# Previous standalone scripts (superseded by the plugin)
+gis_to_cad.py
+GIS_to_CAD_guide.md

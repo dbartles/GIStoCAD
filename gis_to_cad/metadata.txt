@@ -1,0 +1,17 @@
+[general]
+name=GIS to CAD Exporter
+qgisMinimumVersion=3.16
+description=Export municipal utility GIS data from a GeoPackage to AutoCAD DXF with proper layers, symbols, linetypes, and pipe labels.
+version=1.0.0
+author=Municipality GIS
+email=gis@municipality.ca
+about=Reads water, sanitary sewer, and storm sewer infrastructure from a GeoPackage and writes a structured DXF file. Supports per-asset field mapping, dashed lines for private/abandoned pipes, diameter+material labels, and expandable asset type definitions.
+
+tracker=
+repository=
+tags=utilities,autocad,dxf,export,water,sewer,storm,infrastructure
+homepage=
+category=Vector
+icon=icon.png
+experimental=False
+deprecated=False
