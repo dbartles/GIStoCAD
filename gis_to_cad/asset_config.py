@@ -11,6 +11,7 @@ DXF colors use the AutoCAD Color Index (ACI):
     1=Red  2=Yellow  3=Green  4=Cyan  5=Blue  6=Magenta  7=White  8=DarkGrey  30=Orange
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -46,6 +47,10 @@ class AssetTypeDef:
     label_template: Optional[str]         # Python .format() template, e.g. "{diameter} {material}"
     dashed_status_values: List[str]       # LIFESTATUS values → private/dashed rendering
     abandoned_status_values: List[str]    # LIFESTATUS values → abandoned/grey rendering
+    # ── Custom-asset options (defaults preserve built-in behaviour) ─────────
+    symbol_shape: str = ""                # point: "circle"|"square"|"triangle"|"diamond"|"cross"
+                                          #        empty → use symbol_name block instead
+    arrow_at_end: bool = False            # line: draw flow arrow at end regardless of length
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -60,6 +65,89 @@ def get_systems():
 
 def get_assets_for_system(system: str) -> List[AssetTypeDef]:
     return [a for a in ASSET_REGISTRY if a.system == system]
+
+
+def migrate_water_main_config(config: dict):
+    """Consolidate legacy built-in water mains without losing enabled layers."""
+    assets = dict(config.get("assets", {}))
+    custom_assets = list(config.get("custom_assets", []))
+    custom_keys = {d.get("key") for d in custom_assets}
+    notices = []
+    # Existing setups may already use this name for a custom asset.
+    if "storm_forcemain" in custom_keys:
+        taken = {a.key for a in ASSET_REGISTRY} | custom_keys | set(assets)
+        new_key = make_asset_key("storm_forcemain", taken)
+        custom_assets = [{**d, "key": new_key} if d.get("key") == "storm_forcemain"
+                         else d for d in custom_assets]
+        if "storm_forcemain" in assets:
+            assets[new_key] = assets.pop("storm_forcemain")
+        custom_keys.remove("storm_forcemain")
+        custom_keys.add(new_key)
+        notices.append(f"Existing custom storm_forcemain was retained as {new_key}.")
+
+    legacy_keys = [key for key in ("water_transmission", "water_forcemain")
+                   if key in assets and key not in custom_keys]
+    enabled = [key for key in ["water_main"] + legacy_keys
+               if assets.get(key, {}).get("enabled")]
+    if len(enabled) > 1 and any(key in enabled for key in legacy_keys):
+        raise ValueError(
+            "This setup enables multiple water main types ({}). The consolidated "
+            "Water Main can select only one layer. Make a copy of the setup JSON "
+            "and set enabled to false for all but one of these types, then load "
+            "the copy. Repeat for separate exports, or combine the source layers "
+            "in the GeoPackage and select the combined layer."
+            .format(", ".join(enabled))
+        )
+
+    if enabled and enabled[0] in legacy_keys:
+        old_key = enabled[0]
+        assets["water_main"] = assets[old_key]
+        notices.append(
+            f"{old_key} was loaded as Water Main; its DXF layer is now WM-PIPE."
+        )
+    for key in legacy_keys:
+        del assets[key]
+    return {**config, "assets": assets, "custom_assets": custom_assets}, notices
+
+
+# ── Custom asset helpers ────────────────────────────────────────────────
+
+def make_asset_key(name: str, taken: set) -> str:
+    """Slugify a display name into a unique asset key that never collides
+    with built-in registry keys or existing custom keys."""
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "custom"
+    if slug[0].isdigit():
+        slug = "c_" + slug
+    key, n = slug, 2
+    while key in taken:
+        key = f"{slug}_{n}"
+        n += 1
+    return key
+
+
+def build_custom_asset_def(d: dict) -> AssetTypeDef:
+    """Rebuild an AssetTypeDef from a serialisable custom-asset dict
+    (as stored in .gis2cad.json setup files)."""
+    fields = d.get("fields", [])
+    geom = d.get("geometry_type", "point")
+    label_template = None
+    if "assetid" in fields and geom == "point":
+        label_template = "{assetid}"
+    return AssetTypeDef(
+        key=d["key"],
+        display_name=d.get("display_name") or d["key"].replace("_", " ").title(),
+        system=d.get("system", "other"),
+        geometry_type=geom,
+        cad_layer=d.get("cad_layer", ""),
+        cad_color=int(d.get("cad_color", 7)),
+        symbol_name=None,
+        fields=[FieldDef(k, k.replace("_", " ").title()) for k in fields],
+        label_template=label_template,
+        dashed_status_values=list(d.get("dashed_vals", DEFAULT_DASHED_VALUES)),
+        abandoned_status_values=list(d.get("abandoned_vals", DEFAULT_ABANDONED_VALUES)),
+        symbol_shape=d.get("symbol_shape", "") if geom == "point" else "",
+        arrow_at_end=bool(d.get("arrow_at_end", False)) if geom == "line" else False,
+    )
 
 
 # ── Default status/ownership value lists ──────────────────────────────────────
@@ -117,30 +205,10 @@ ASSET_REGISTRY: List[AssetTypeDef] = [
         abandoned_status_values=DEFAULT_ABANDONED_VALUES,
     ),
     AssetTypeDef(
-        key="water_transmission",
-        display_name="Water Transmission Main",
-        system="water", geometry_type="line",
-        cad_layer="WM-TRAN", cad_color=4,
-        symbol_name=None, fields=_PIPE_FIELDS,
-        label_template="{diameter} {material}",
-        dashed_status_values=DEFAULT_DASHED_VALUES,
-        abandoned_status_values=DEFAULT_ABANDONED_VALUES,
-    ),
-    AssetTypeDef(
         key="water_service",
         display_name="Water Service Connection",
         system="water", geometry_type="line",
         cad_layer="WM-SERV", cad_color=4,
-        symbol_name=None, fields=_PIPE_FIELDS,
-        label_template="{diameter} {material}",
-        dashed_status_values=DEFAULT_DASHED_VALUES,
-        abandoned_status_values=DEFAULT_ABANDONED_VALUES,
-    ),
-    AssetTypeDef(
-        key="water_forcemain",
-        display_name="Water Forcemain",
-        system="water", geometry_type="line",
-        cad_layer="WM-FORCE", cad_color=5,
         symbol_name=None, fields=_PIPE_FIELDS,
         label_template="{diameter} {material}",
         dashed_status_values=DEFAULT_DASHED_VALUES,
@@ -207,6 +275,26 @@ ASSET_REGISTRY: List[AssetTypeDef] = [
         abandoned_status_values=DEFAULT_ABANDONED_VALUES,
     ),
     AssetTypeDef(
+        key="backflow_preventer",
+        display_name="Backflow Preventer",
+        system="water", geometry_type="point",
+        cad_layer="WM-BFP", cad_color=4,
+        symbol_name="BACKFLOW_PREVENTER", fields=_COMMON_FIELDS,
+        label_template=None,
+        dashed_status_values=[],
+        abandoned_status_values=DEFAULT_ABANDONED_VALUES,
+    ),
+    AssetTypeDef(
+        key="washout",
+        display_name="Washout / Flush Connection",
+        system="water", geometry_type="point",
+        cad_layer="WM-WASH", cad_color=4,
+        symbol_name="WASHOUT", fields=_COMMON_FIELDS,
+        label_template=None,
+        dashed_status_values=[],
+        abandoned_status_values=DEFAULT_ABANDONED_VALUES,
+    ),
+    AssetTypeDef(
         key="water_storage",
         display_name="Water Storage Tank / Reservoir",
         system="water", geometry_type="point",
@@ -262,6 +350,16 @@ ASSET_REGISTRY: List[AssetTypeDef] = [
         abandoned_status_values=DEFAULT_ABANDONED_VALUES,
     ),
     AssetTypeDef(
+        key="sanitary_valve",
+        display_name="Sanitary Valve",
+        system="sanitary", geometry_type="point",
+        cad_layer="SS-VALV", cad_color=2,
+        symbol_name="SEWER_VALVE", fields=_COMMON_FIELDS,
+        label_template=None,
+        dashed_status_values=[],
+        abandoned_status_values=DEFAULT_ABANDONED_VALUES,
+    ),
+    AssetTypeDef(
         key="lift_station",
         display_name="Sewer Lift Station",
         system="sanitary", geometry_type="point",
@@ -291,6 +389,16 @@ ASSET_REGISTRY: List[AssetTypeDef] = [
         display_name="Storm Sewer Main",
         system="storm", geometry_type="line",
         cad_layer="SW-PIPE", cad_color=3,
+        symbol_name=None, fields=_PIPE_FIELDS,
+        label_template="{diameter} {material}",
+        dashed_status_values=DEFAULT_DASHED_VALUES,
+        abandoned_status_values=DEFAULT_ABANDONED_VALUES,
+    ),
+    AssetTypeDef(
+        key="storm_forcemain",
+        display_name="Storm Sewer Forcemain",
+        system="storm", geometry_type="line",
+        cad_layer="SW-FORCE", cad_color=3,
         symbol_name=None, fields=_PIPE_FIELDS,
         label_template="{diameter} {material}",
         dashed_status_values=DEFAULT_DASHED_VALUES,
@@ -362,6 +470,16 @@ ASSET_REGISTRY: List[AssetTypeDef] = [
         system="storm", geometry_type="point",
         cad_layer="SW-DRYW", cad_color=3,
         symbol_name="DRYWELL", fields=_COMMON_FIELDS,
+        label_template="{assetid}",
+        dashed_status_values=[],
+        abandoned_status_values=DEFAULT_ABANDONED_VALUES,
+    ),
+    AssetTypeDef(
+        key="detention_basin",
+        display_name="Underground Detention Basin / Storage Vault",
+        system="storm", geometry_type="point",
+        cad_layer="SW-BASIN", cad_color=3,
+        symbol_name="DETENTION_BASIN", fields=_MANHOLE_FIELDS,
         label_template="{assetid}",
         dashed_status_values=[],
         abandoned_status_values=DEFAULT_ABANDONED_VALUES,

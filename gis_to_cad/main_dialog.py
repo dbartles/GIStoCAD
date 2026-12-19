@@ -18,7 +18,7 @@ from qgis.PyQt.QtCore import Qt, QThread, pyqtSignal
 from qgis.PyQt.QtGui import QFont
 
 from .asset_config import (
-    ASSET_REGISTRY, get_systems, get_assets_for_system,
+    ASSET_REGISTRY, get_systems, get_assets_for_system, migrate_water_main_config,
     DEFAULT_DASHED_VALUES, DEFAULT_ABANDONED_VALUES, DEFAULT_PUBLIC_OWNERSHIP_VALUES,
 )
 
@@ -209,6 +209,8 @@ class MainDialog(QDialog):
         self.setMinimumHeight(620)
 
         self._asset_rows: dict = {}
+        self._custom_payloads: dict = {}   # key → serialisable custom-asset dict
+        self._gpkg_layers: list = []
         self._worker = None
 
         self._build_ui()
@@ -253,7 +255,14 @@ class MainDialog(QDialog):
             "storm":    "Storm Sewer",
         }
 
-        for system in get_systems():
+        self._tab_scroll_layouts: dict = {}
+
+        systems = list(get_systems())
+        if "other" not in systems:
+            systems.append("other")
+        system_labels["other"] = "Other / Custom"
+
+        for system in systems:
             tab = QWidget()
             tab_layout = QVBoxLayout(tab)
 
@@ -263,6 +272,16 @@ class MainDialog(QDialog):
             scroll_widget = QWidget()
             scroll_layout = QVBoxLayout(scroll_widget)
             scroll_layout.setSpacing(2)
+
+            # Custom-asset button at the top of every tab
+            add_custom_btn = QPushButton("+ Add Custom Asset…")
+            add_custom_btn.setToolTip(
+                "Create a new asset type for this system: name it, pick its "
+                "geometry (point / line / polygon), source layer, attributes "
+                "and symbology. Saved with your setup file.")
+            add_custom_btn.clicked.connect(
+                lambda _checked=False, s=system: self._open_custom_asset_dialog(s))
+            scroll_layout.addWidget(add_custom_btn)
 
             # Column headers
             hdr = QWidget()
@@ -292,6 +311,7 @@ class MainDialog(QDialog):
             scroll_layout.addStretch()
             scroll.setWidget(scroll_widget)
             tab_layout.addWidget(scroll)
+            self._tab_scroll_layouts[system] = scroll_layout
             self._tabs.addTab(tab, system_labels.get(system, system.title()))
 
         main.addWidget(self._tabs)
@@ -329,6 +349,19 @@ class MainDialog(QDialog):
             "  Example: 2 mm text at 1:1000  →  enter 2.0 (metres)"
         )
         settings_form.addRow("Label Height (coord units):", self._lbl_height)
+
+        self._arrow_min = QDoubleSpinBox()
+        self._arrow_min.setRange(0.0, 100000.0)
+        self._arrow_min.setValue(15.0)
+        self._arrow_min.setSingleStep(1.0)
+        self._arrow_min.setDecimals(2)
+        self._arrow_min.setToolTip(
+            "Pipes longer than this length (in coordinate units) get a "
+            "flow-direction arrow at their end point.\n"
+            "Set to 0 to disable arrows entirely.\n\n"
+            "Default: 15 (metres, for metre-based projected CRS)."
+        )
+        settings_form.addRow("Flow Arrow Min Pipe Length:", self._arrow_min)
 
         main.addWidget(settings_grp)
 
@@ -385,6 +418,7 @@ class MainDialog(QDialog):
             self._status_lbl.setText("No vector layers found in GeoPackage.")
             return
 
+        self._gpkg_layers = layers
         for row in self._asset_rows.values():
             row.populate_layers(layers)
 
@@ -395,6 +429,58 @@ class MainDialog(QDialog):
             self._out_edit.setText(stem + "_utilities.dxf")
 
     # ── Save / Load config ─────────────────────────────────────────────────────
+
+    # ── Custom assets ────────────────────────────────────────────────────────
+
+    def _open_custom_asset_dialog(self, system: str):
+        from .custom_asset_dialog import CustomAssetDialog
+        from .asset_config import ASSET_REGISTRY
+
+        taken = {a.key for a in ASSET_REGISTRY} | set(self._custom_payloads)
+        dlg = CustomAssetDialog(
+            gpkg_path=self._gpkg_edit.text().strip(),
+            gpkg_layers=self._gpkg_layers,
+            system=system,
+            taken_keys=taken,
+            parent=self,
+        )
+        if dlg.exec_() != CustomAssetDialog.Accepted:
+            return
+        d = dlg.get_definition()
+        if d:
+            self._add_custom_asset(d)
+            self._status_lbl.setText(
+                f"Custom asset '{d['display_name']}' added — "
+                f"select its layer and enable it to include in export.")
+
+    def _add_custom_asset(self, d: dict):
+        """Register a custom-asset dict and add its row to the right tab."""
+        from .asset_config import build_custom_asset_def
+
+        key = d["key"]
+        if key in self._custom_payloads:
+            return
+
+        asset_def = build_custom_asset_def(d)
+        system = d.get("system", "other")
+        layout = self._tab_scroll_layouts.get(system)
+        if layout is None:
+            return
+
+        row = AssetRow(asset_def, gpkg_layers=self._gpkg_layers,
+                       parent=layout.parent())  # the scroll widget
+        # Insert above the trailing stretch so it stays in list order
+        layout.insertWidget(layout.count() - 1, row)
+
+        row.load_from_dict({
+            "enabled":    False,
+            "layer_name": d.get("source_layer", ""),
+            "field_map":  {f.key: d.get("field_map", {}).get(f.key, "")
+                           for f in asset_def.fields},
+        })
+
+        self._asset_rows[key] = row
+        self._custom_payloads[key] = d
 
     def _save_config(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -411,7 +497,9 @@ class MainDialog(QDialog):
             "gpkg_path":    self._gpkg_edit.text(),
             "output_path":  self._out_edit.text(),
             "label_height": self._lbl_height.value(),
+            "arrow_min_length": self._arrow_min.value(),
             "dxf_units":    self._units_combo.currentData(),
+            "custom_assets": list(self._custom_payloads.values()),
             "assets": {
                 key: row.to_dict()
                 for key, row in self._asset_rows.items()
@@ -439,8 +527,16 @@ class MainDialog(QDialog):
             QMessageBox.critical(self, "Load Failed", f"Could not read config file:\n{e}")
             return
 
+        try:
+            cfg, notices = migrate_water_main_config(cfg)
+        except ValueError as e:
+            QMessageBox.warning(self, "Incompatible Water Main Setup", str(e))
+            return
+
         self._apply_config(cfg)
         self._status_lbl.setText(f"Setup loaded from {os.path.basename(path)}")
+        if notices:
+            QMessageBox.information(self, "Setup Updated", "\n".join(notices))
 
     def _apply_config(self, cfg: dict):
         """Populate all widgets from a config dict."""
@@ -458,11 +554,21 @@ class MainDialog(QDialog):
         if lh is not None:
             self._lbl_height.setValue(float(lh))
 
+        am = cfg.get("arrow_min_length", 15.0)
+        if am is not None:
+            self._arrow_min.setValue(float(am))
+
         units = cfg.get("dxf_units")
         if units is not None:
             idx = self._units_combo.findData(units)
             if idx >= 0:
                 self._units_combo.setCurrentIndex(idx)
+
+        # Custom assets first — their rows must exist before state is applied
+        for d in cfg.get("custom_assets", []):
+            key = d.get("key")
+            if key and key not in self._custom_payloads:
+                self._add_custom_asset(d)
 
         for key, asset_cfg in cfg.get("assets", {}).items():
             row = self._asset_rows.get(key)
@@ -497,7 +603,9 @@ class MainDialog(QDialog):
             "gpkg_path":    gpkg,
             "output_path":  out,
             "label_height": self._lbl_height.value(),
+            "arrow_min_length": self._arrow_min.value(),
             "dxf_units":    self._units_combo.currentData(),
+            "custom_assets": list(self._custom_payloads.values()),
             "assets": {
                 key: {
                     "enabled":          True,

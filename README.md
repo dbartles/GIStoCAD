@@ -19,6 +19,8 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
   - Active private → dashed line in system colour
   - Abandoned / retired → dashed line in grey (ACI 8), following NCS/municipal CAD standards
 - **Pipe labels** showing diameter and material, rotated along the pipe centreline and offset to one side
+- **Flow-direction arrows** at the end of pipes longer than a configurable threshold (default 15 m)
+- **Custom asset types** — create your own named asset (point, line or polygon), map its attributes, set its symbology, and save it with your setup file
 - **Asset ID labels** for select point features (hydrants, manholes, oil & grit separators, drywells)
 - **Point symbols** drawn as reusable DXF blocks (hydrants, valves, manholes, catch basins, etc.)
 - **Per-asset field mapping** — map any GIS column to its logical role in the export
@@ -32,10 +34,8 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 
 | Asset | CAD Layer | Symbol |
 |---|---|---|
-| Water Main | `WM-PIPE` | Line |
-| Water Transmission Main | `WM-TRAN` | Line |
+| Water Main (including transmission mains) | `WM-PIPE` | Line |
 | Water Service Connection | `WM-SERV` | Line |
-| Water Forcemain | `WM-FORCE` | Line |
 | Fire Hydrant | `WM-HYDT` | Block + Asset ID label |
 | Water Valve | `WM-VALV` | Block |
 | Pressure Relief Valve (PRV) | `WM-PRV` | Block |
@@ -43,6 +43,8 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | Water Meter | `WM-METR` | Block |
 | Water Pump / Booster Station | `WM-PUMP` | Block |
 | Water Storage Tank / Reservoir | `WM-TANK` | Block |
+| Backflow Preventer | `WM-BFP` | Block |
+| Washout / Flush Connection | `WM-WASH` | Block |
 
 ### Sanitary Sewer System
 
@@ -52,6 +54,7 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | Sanitary Service Lateral | `SS-SERV` | Line |
 | Sanitary Forcemain | `SS-FORCE` | Line |
 | Sewer Manhole | `SS-MNHL` | Block + Asset ID label |
+| Sanitary Valve | `SS-VALV` | Block |
 | Sewer Lift Station | `SS-LIFT` | Block |
 | Sewer Cleanout | `SS-CLNT` | Block |
 
@@ -60,6 +63,7 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | Asset | CAD Layer | Symbol |
 |---|---|---|
 | Storm Sewer Main | `SW-PIPE` | Line |
+| Storm Sewer Forcemain | `SW-FORCE` | Line |
 | Storm Service Lateral | `SW-SERV` | Line |
 | Culvert | `SW-CULV` | Line |
 | Catch Basin | `SW-CBSN` | Block |
@@ -67,6 +71,7 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | Storm Inlet | `SW-INLT` | Block |
 | Oil & Grit Separator | `SW-OGS` | Block + Asset ID label |
 | Drywell / Soakaway | `SW-DRYW` | Block + Asset ID label |
+| Underground Detention Basin / Storage Vault | `SW-BASIN` | Block + Asset ID label |
 | Outfall | `SW-OUTF` | Block |
 | Headwall | `SW-HDWL` | Block |
 
@@ -82,6 +87,7 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | Public / private / abandoned rendering states | ✅ Complete |
 | Ownership field driving dashed-line logic | ✅ Complete |
 | Pipe labels (diameter + material, rotated) | ✅ Complete |
+| Flow-direction arrows on long pipes (> threshold) | ✅ Complete |
 | Point asset block symbols | ✅ Complete |
 | Asset ID labels on select point types | ✅ Complete |
 | Per-asset field mapping UI | ✅ Complete |
@@ -202,8 +208,26 @@ A new menu item **GIS to CAD → Export Utilities to CAD…** will appear, along
    - Output DXF path
    - Coordinate units (metres, feet, mm) — must match your GeoPackage CRS
    - Label height in coordinate units (e.g. `2.0` metres for a 1:1000 map gives 2 mm labels at plot scale)
+   - Flow arrow minimum pipe length (default `15.0`; pipes longer than this get a direction arrow at their end — set to `0` to disable)
+
+### Custom asset types
+
+Every system tab has a **"+ Add Custom Asset…"** button at the top. It opens a dialog where you can:
+
+- Name the asset anything (e.g. *Gas Service Valve*, *Trench Marker*) and choose which system tab it lives on
+- Pick its geometry type: **point**, **line**, or **polygon**
+- Point it at the GIS source layer and map attribute roles (e.g. `assetid`, `lifestatus`, `ownership` — or your own role names) to that layer's columns
+- Set the symbology:
+  - CAD layer name (auto-suggested from the asset name, editable)
+  - ACI colour (named picker or any value 1–255)
+  - **Points:** symbol shape — circle, square, triangle, diamond or cross
+  - **Lines:** optional flow-direction arrow at the end of each line, drawn on the same CAD layer as the line so it inherits the chosen colour
+
+Custom assets behave exactly like built-in ones afterwards: enable them, check their mapping with *Map Fields…*, and export. They are stored in your `.gis2cad.json` setup file (top-level `custom_assets` key), so a saved setup recreates them when loaded — including on another machine.
 
 6. **Save your setup** — click **Save Setup…** to write a `.gis2cad.json` config file. Next time, use **Load Setup…** to restore everything without re-mapping fields.
+
+   Older setups with one enabled Water Transmission Main or Water Forcemain are loaded as Water Main, and use `WM-PIPE` CAD layers. If multiple water main types were enabled, the setup cannot be loaded automatically because Water Main selects one source layer. Make copies of the setup JSON and set `enabled` to `false` for all but one water main type in each copy, then load and export each separately. Alternatively, combine the source layers in the GeoPackage and select the combined layer.
 
 7. **Click Export to DXF** — a progress bar shows status. A success dialog appears when done.
 

@@ -40,6 +40,8 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
         output_path   str   path for output .dxf
         label_height  float text height in coordinate units
         dxf_units     int   ezdxf INSUNITS value (1=in, 4=mm, 6=m)
+        arrow_min_length float  min pipe length (coord units) for a flow
+                              direction arrow; 0 or omitted = no arrows
         assets        dict  keyed by asset key → {
                               enabled           bool
                               layer_name        str
@@ -48,18 +50,28 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
                               abandoned_vals    list  LIFESTATUS → abandoned
                               public_owner_vals list  OWNERSHIP  → public
                             }
+        custom_assets list  optional — user-defined asset type dicts (see
+                              asset_config.build_custom_asset_def); their keys
+                              take precedence over the built-in registry
     """
-    warnings: List[str] = []
+    from .asset_config import migrate_water_main_config
+    config, warnings = migrate_water_main_config(config)
 
     def progress(msg, pct=None):
         if progress_cb:
             progress_cb(msg, pct)
 
+    from .asset_config import build_custom_asset_def
+    custom_defs = {
+        d["key"]: build_custom_asset_def(d)
+        for d in config.get("custom_assets", []) if d.get("key")
+    }
+
     progress("Initialising DXF document…", 0)
     doc, msp = _create_document(config.get("dxf_units", 6))
 
     progress("Defining layers and symbols…", 5)
-    _setup_layers(doc, config)
+    _setup_layers(doc, config, custom_defs)
     _define_blocks(doc)
 
     gpkg = config["gpkg_path"]
@@ -89,12 +101,14 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
         public_owner_vals = set(asset_cfg.get("public_owner_vals", []))
 
         from .asset_config import ASSET_REGISTRY
-        asset_def = next((a for a in ASSET_REGISTRY if a.key == key), None)
+        asset_def = custom_defs.get(key) or next(
+            (a for a in ASSET_REGISTRY if a.key == key), None)
         if asset_def is None:
             warnings.append(f"{key}: not found in ASSET_REGISTRY — skipped.")
             continue
 
         lbl_height = config.get("label_height", 1.0)
+        arrow_min_length = float(config.get("arrow_min_length", 0) or 0)
         sym_scale  = lbl_height * 2.0  # symbols rendered at 2× text cap-height
 
         count = 0
@@ -122,7 +136,9 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
 
             if asset_def.geometry_type == "line":
                 _add_pipe(msp, geom, asset_def, is_abandoned, is_private,
-                          fval, lbl_height)
+                          fval, lbl_height, arrow_min_length)
+            elif asset_def.geometry_type == "polygon":
+                _add_polygon(msp, geom, asset_def, is_abandoned)
             else:
                 label_text = _make_point_label(asset_def, fval)
                 _add_point_asset(msp, geom, asset_def, is_abandoned,
@@ -151,7 +167,7 @@ def _create_document(dxf_units: int):
     return doc, msp
 
 
-def _setup_layers(doc, config: dict):
+def _setup_layers(doc, config: dict, custom_defs: dict = None):
     """Create all DXF layers needed for enabled assets.
 
     Layer naming follows a common municipal CAD convention:
@@ -170,7 +186,10 @@ def _setup_layers(doc, config: dict):
             doc.layers.add(name, color=color, linetype=linetype)
             created.add(name)
 
-    for asset_def in ASSET_REGISTRY:
+    defs = list(ASSET_REGISTRY)
+    if custom_defs:
+        defs.extend(custom_defs.values())
+    for asset_def in defs:
         if not assets.get(asset_def.key, {}).get("enabled"):
             continue
 
@@ -240,6 +259,18 @@ def _define_blocks(doc):
     b.add_circle((0, 0), radius=0.30)
     b.add_text("T", dxfattribs={"height": 0.25, "insert": (-0.10, -0.12)})
 
+    # Backflow Preventer — circle with BP tag (standard general-drawing symbol)
+    b = new("BACKFLOW_PREVENTER")
+    b.add_circle((0, 0), radius=0.35)
+    b.add_text("BP", dxfattribs={"height": 0.20, "insert": (-0.16, -0.10)})
+
+    # Washout / Flush Connection — stubbed circle (flush hydrant plan view)
+    b = new("WASHOUT")
+    b.add_circle((0, 0), radius=0.30)
+    b.add_line((0, -0.30), (0, -0.50))
+    b.add_line((-0.12, -0.50), (0.12, -0.50))
+    b.add_text("W", dxfattribs={"height": 0.20, "insert": (-0.08, -0.10)})
+
     # ── Sanitary ───────────────────────────────────────────────────────────────
 
     b = new("MANHOLE")
@@ -257,6 +288,11 @@ def _define_blocks(doc):
     b = new("CLEANOUT")
     b.add_lwpolyline([(-0.25, -0.25), (0.25, -0.25), (0.25, 0.25), (-0.25, 0.25)], close=True)
     b.add_line((-0.25, -0.25), (0.25, 0.25))
+
+    # Sanitary Valve — bowtie (two triangles meeting at centre)
+    b = new("SEWER_VALVE")
+    b.add_lwpolyline([(-0.45, -0.30), (-0.45, 0.30), (0, 0)], close=True)
+    b.add_lwpolyline([(0.45, -0.30), (0.45, 0.30), (0, 0)], close=True)
 
     # ── Storm ──────────────────────────────────────────────────────────────────
 
@@ -292,6 +328,12 @@ def _define_blocks(doc):
         b.add_line((x1, y1), (x2, y2))
     b.add_text("DW", dxfattribs={"height": 0.18, "insert": (-0.14, -0.09)})
 
+    # Underground Detention Basin / Storage Vault — vault plan view
+    b = new("DETENTION_BASIN")
+    b.add_lwpolyline([(-0.45, -0.32), (0.45, -0.32), (0.45, 0.32), (-0.45, 0.32)], close=True)
+    b.add_lwpolyline([(-0.28, -0.18), (0.28, -0.18), (0.28, 0.18), (-0.28, 0.18)], close=True)
+    b.add_text("DB", dxfattribs={"height": 0.16, "insert": (-0.13, -0.08)})
+
     b = new("OUTFALL")
     b.add_lwpolyline([(-0.35, 0.30), (0.20, 0), (-0.35, -0.30)], close=True)
     b.add_text("OF", dxfattribs={"height": 0.18, "insert": (-0.16, -0.38)})
@@ -305,8 +347,14 @@ def _define_blocks(doc):
 # ── Feature writers ────────────────────────────────────────────────────────────
 
 def _add_pipe(msp, geom, asset_def, is_abandoned: bool, is_private: bool,
-              fval, label_height: float):
-    """Write pipe geometry and label.  Layer determined by rendering state."""
+              fval, label_height: float, arrow_min_length: float = 0.0):
+    """Write pipe geometry and label.  Layer determined by rendering state.
+
+    Flow-direction arrows are drawn at a part's end point, on the same
+    layer as the pipe line (so they inherit its colour), when either:
+      • the asset has ``arrow_at_end`` set (custom assets — always), or
+      • the part is longer than ``arrow_min_length`` (built-in pipes).
+    """
     base = asset_def.cad_layer
 
     if is_abandoned:
@@ -328,6 +376,11 @@ def _add_pipe(msp, geom, asset_def, is_abandoned: bool, is_private: bool,
         coords = [(pt.x(), pt.y()) for pt in part]
         msp.add_lwpolyline(coords, dxfattribs={"layer": line_layer})
 
+        # Flow-direction arrow at the pipe's end point
+        if asset_def.arrow_at_end or (
+                arrow_min_length > 0 and _polyline_length(coords) > arrow_min_length):
+            _add_flow_arrow(msp, coords, line_layer, label_height)
+
     # Label on first part at midpoint — skip for abandoned (less visual noise)
     if asset_def.label_template and parts and not is_abandoned:
         diameter   = fval("diameter")
@@ -338,6 +391,37 @@ def _add_pipe(msp, geom, asset_def, is_abandoned: bool, is_private: bool,
         if label_text:
             coords = [(pt.x(), pt.y()) for pt in parts[0]]
             _add_pipe_label(msp, coords, label_text, f"{base}-LBL", label_height)
+
+
+def _polyline_length(coords) -> float:
+    """Total length of a 2D polyline in coordinate units."""
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1])
+               for a, b in zip(coords, coords[1:]))
+
+
+def _add_flow_arrow(msp, coords, layer, label_height: float):
+    """Draw a small solid arrowhead at the END of the pipe, pointing along
+    the flow direction (last segment).  Sized relative to label height so
+    it scales with the map the same way labels and symbols do."""
+    (x1, y1), (x2, y2) = coords[-2], coords[-1]
+    dx, dy = x2 - x1, y2 - y1
+    seg_len = math.hypot(dx, dy)
+    if seg_len == 0:
+        return
+    ux, uy = dx / seg_len, dy / seg_len          # unit vector along flow
+    px, py = -uy, ux                             # perpendicular
+
+    arrow_len = label_height * 1.5               # tip-to-base length
+    arrow_wid = label_height * 0.6               # base half-width ×2 total
+
+    bx, by = x2 - ux * arrow_len, y2 - uy * arrow_len   # base centre
+    msp.add_lwpolyline(
+        [(x2, y2),
+         (bx + px * arrow_wid, by + py * arrow_wid),
+         (bx - px * arrow_wid, by - py * arrow_wid)],
+        close=True,
+        dxfattribs={"layer": layer},
+    )
 
 
 def _add_pipe_label(msp, coords, text, layer, height):
@@ -374,6 +458,53 @@ def _add_pipe_label(msp, coords, text, layer, height):
     )
 
 
+def _draw_custom_shape(msp, x, y, shape: str, scale: float, layer: str):
+    """Draw a simple point symbol inline for custom assets.
+    Base geometry is ~1 unit across; ``scale`` matches the block-insert
+    scale used for built-in symbols (2× label height)."""
+    s = scale
+    d = {"layer": layer}
+    if shape == "circle":
+        msp.add_circle((x, y), radius=0.45 * s, dxfattribs=d)
+    elif shape == "square":
+        msp.add_lwpolyline(
+            [(x - 0.4 * s, y - 0.4 * s), (x + 0.4 * s, y - 0.4 * s),
+             (x + 0.4 * s, y + 0.4 * s), (x - 0.4 * s, y + 0.4 * s)],
+            close=True, dxfattribs=d)
+    elif shape == "triangle":
+        msp.add_lwpolyline(
+            [(x, y + 0.45 * s), (x - 0.42 * s, y - 0.35 * s),
+             (x + 0.42 * s, y - 0.35 * s)],
+            close=True, dxfattribs=d)
+    elif shape == "diamond":
+        msp.add_lwpolyline(
+            [(x, y + 0.45 * s), (x + 0.4 * s, y),
+             (x, y - 0.45 * s), (x - 0.4 * s, y)],
+            close=True, dxfattribs=d)
+    elif shape == "cross":
+        msp.add_line((x - 0.4 * s, y - 0.4 * s), (x + 0.4 * s, y + 0.4 * s), dxfattribs=d)
+        msp.add_line((x - 0.4 * s, y + 0.4 * s), (x + 0.4 * s, y - 0.4 * s), dxfattribs=d)
+
+
+def _add_polygon(msp, geom, asset_def, is_abandoned: bool):
+    """Write polygon outlines (custom area assets) to the state layer."""
+    base = asset_def.cad_layer
+    poly_layer = f"{base}-ABN" if is_abandoned else base
+
+    geom_type = QgsWkbTypes.geometryType(geom.wkbType())
+    if geom_type != QgsWkbTypes.PolygonGeometry:
+        return
+
+    polys = (geom.asMultiPolygon() if QgsWkbTypes.isMultiType(geom.wkbType())
+             else [geom.asPolygon()])
+    for poly in polys:
+        for ring in poly:
+            coords = [(pt.x(), pt.y()) for pt in ring]
+            if len(coords) >= 3:
+                msp.add_lwpolyline(coords, close=True,
+                                   dxfattribs={"layer": poly_layer})
+
+
 def _make_point_label(asset_def, fval) -> str:
     """Build the label string for a point asset, or '' if no template."""
     if not asset_def.label_template:
@@ -393,7 +524,9 @@ def _add_point_asset(msp, geom, asset_def, is_abandoned: bool,
     geom_type = QgsWkbTypes.geometryType(geom.wkbType())
     if geom_type != QgsWkbTypes.PointGeometry:
         return
-    if not asset_def.symbol_name:
+    has_block = bool(asset_def.symbol_name)
+    has_shape = bool(getattr(asset_def, "symbol_shape", ""))
+    if not has_block and not has_shape:
         return
 
     pt = geom.asPoint()
@@ -401,15 +534,18 @@ def _add_point_asset(msp, geom, asset_def, is_abandoned: bool,
 
     asset_layer = f"{asset_def.cad_layer}-ABN" if is_abandoned else asset_def.cad_layer
 
-    msp.add_blockref(
-        asset_def.symbol_name,
-        insert=(x, y),
-        dxfattribs={
-            "layer":  asset_layer,
-            "xscale": sym_scale,
-            "yscale": sym_scale,
-        },
-    )
+    if has_block:
+        msp.add_blockref(
+            asset_def.symbol_name,
+            insert=(x, y),
+            dxfattribs={
+                "layer":  asset_layer,
+                "xscale": sym_scale,
+                "yscale": sym_scale,
+            },
+        )
+    else:
+        _draw_custom_shape(msp, x, y, asset_def.symbol_shape, sym_scale, asset_layer)
 
     # Asset ID label — placed to the right of the symbol, not rotated
     if label_text and asset_def.label_template and not is_abandoned:
