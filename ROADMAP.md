@@ -106,7 +106,24 @@ confirm before coding; no single CAD lineweight convention fits every client.
 - [ ] Document how to run the headless tests and how to inspect a DXF in CAD software.
 - [ ] Rebuild and validate the local Galveston sample before using it as a reference fixture.
 
-### 9. CAD interoperability enhancements
+### 9. Customizable built-in symbols and regional libraries
+
+The current hydrant, valve and other built-in point symbols are generic; they are not verified as Alberta or municipality-specific standards. Existing custom assets can use basic shapes, but do not replace a built-in asset's symbol.
+
+- [ ] Confirm the target municipality or consultant standard, including example hydrant and valve symbols.
+- [ ] Provide a GUI to choose an alternate symbol for each built-in point asset while preserving the current defaults.
+- [ ] Investigate importing user-supplied named **DXF blocks**; treat DWG conversion as a separate compatibility question, not an existing feature.
+- [ ] Provide a symbol preview and controls for insertion point, reference orientation and size in drawing units.
+- [ ] Preserve GIS-driven rotation, labels, XDATA, layer assignment, BYLAYER lineweights and abandoned styling when replacing symbols.
+- [ ] Store symbol choices and library references in saved setup profiles; define a portable path or packaging strategy.
+- [ ] Warn clearly if a symbol library, block, font or dependency is unavailable; do not silently substitute another symbol.
+- [ ] Handle nested blocks and unsupported external references safely and report import limitations.
+- [ ] Verify rights and redistribution terms before bundling any municipal or third-party library.
+- [ ] Test symbol selection, profile reload, missing libraries and representative CAD output.
+
+**Research references:** [Calgary CAD standards and downloads](https://www.calgary.ca/development/cad-standards.html), including its [standard symbol PDF catalogues](https://www.calgary.ca/content/dam/www/cs/iis/documents/cad/standard-symbols.zip); and [Red Deer Design Guidelines, Appendix A digital drawing standards](https://www.reddeer.ca/media/reddeerca/city-services/engineering/publications/Design-Guidelines.pdf). These are municipality-specific examples, not a confirmed province-wide symbol standard. Calgary's standards page notes third-party copyright in parts of the standards.
+
+### 10. CAD interoperability enhancements
 
 - [x] Add opt-in point-symbol rotation from a GIS field with documented angle conventions and symbol reference.
 - [x] Embed selected or all GIS fields in DXF XDATA with safe size checks and source identity.
@@ -118,7 +135,7 @@ confirm before coding; no single CAD lineweight convention fits every client.
 
 ## Priority 3 — Documentation and distribution
 
-- [ ] Reconcile README feature status and limitations with the implemented custom polygon outlines.
+- [x] Reconcile README feature status and limitations with the implemented custom polygon outlines.
 - [ ] Document setup compatibility, coordinate units, symbol sizes and lineweights.
 - [ ] Evaluate ArcGIS annotation conversion after core export and labeling are reliable.
 - [ ] Add a toolbar icon and accurate repository, tracker and author metadata.

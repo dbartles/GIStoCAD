@@ -5,7 +5,7 @@ description=Export municipal utility GIS data from a GeoPackage to AutoCAD DXF w
 version=1.0.0
 author=Municipality GIS
 email=gis@municipality.ca
-about=Reads water, sanitary sewer, and storm sewer infrastructure from a GeoPackage and writes a structured DXF file. Supports per-asset field mapping, dashed lines for private/abandoned pipes, diameter+material labels, and expandable asset type definitions.
+about=Exports water, sanitary sewer, storm sewer, and custom GeoPackage assets to structured DXF. Supports configurable labels, symbol rotation, lineweights, opt-in GIS attributes as XDATA, optional CSV extraction, and saved setup profiles. Built-in point symbols are generic and should be checked against project CAD standards.
 
 tracker=
 repository=

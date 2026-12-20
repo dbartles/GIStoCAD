@@ -23,7 +23,7 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 - **Optional line-direction arrows** with configurable global and per-asset size; off by default because geometry direction does not establish flow
 - **Custom asset types** — create your own named asset (point, line or polygon), map its attributes, set its symbology, and save it with your setup file
 - **Asset ID labels** for select point features (hydrants, manholes, oil & grit separators, drywells)
-- **Point symbols** drawn as reusable DXF blocks, with optional GIS-field rotation
+- **Built-in point symbols** drawn as reusable DXF blocks, with optional GIS-field rotation; their current shapes are generic, not verified against a regional CAD standard
 - **Opt-in GIS attribute passthrough** as DXF XDATA, plus optional CSV extraction
 - **Per-asset field mapping** — map any GIS column to its logical role in the export
 - **Save / load configuration** — store your full setup as a `.gis2cad.json` file, remember the last used setup, and protect unsaved changes when closing
@@ -98,10 +98,11 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | Background thread export with progress bar | ✅ Complete |
 | Expandable asset type registry | ✅ Complete |
 | Point-symbol rotation from GIS fields | ✅ Complete |
-| ArcGIS annotation feature class → DXF text | 🔧 In Progress |
+| ArcGIS annotation feature class → DXF text | 📋 Not implemented |
 | Opt-in GIS attributes in DXF XDATA; optional CSV extraction | ✅ Complete |
 | Custom CAD layer name overrides per asset | 📋 Planned |
-| Polygon geometry support (ponds, basins) | 📋 Planned |
+| Custom polygon outlines | ✅ Complete; polygon labels and fills unsupported |
+| Configurable built-in symbols / regional symbol libraries | 📋 Planned |
 | Icon for QGIS toolbar | 📋 Planned |
 | QGIS Plugin Manager distribution | 📋 Planned |
 
@@ -242,6 +243,17 @@ Empty field values are omitted; if all selected fields are empty, no label is wr
 
 Labels are CAD text; they do not themselves preserve GIS attributes. Use the separate opt-in XDATA setting below when attributes are needed.
 
+### Point-symbol defaults and regional standards
+
+The built-in hydrant, valve and other point symbols are generic shapes defined in `dxf_exporter.py`; they have **not** been verified against Alberta-wide, municipal or consultant-specific drafting standards. The custom-asset dialog offers basic shapes for newly created assets, but it does not currently replace the symbol of a built-in asset. Configurable symbol libraries and per-asset replacements are tracked in [ROADMAP.md](ROADMAP.md).
+
+Municipal CAD standards can specify their own symbol sets. Examples to review against the authority responsible for your project:
+
+- [City of Calgary CAD standard and downloads](https://www.calgary.ca/development/cad-standards.html), including a [standard symbols archive](https://www.calgary.ca/content/dam/www/cs/iis/documents/cad/standard-symbols.zip). The archive contains PDF symbol catalogues; its **Civil Blocks.pdf** includes hydrant and valve entries. These PDFs are visual references, not ready-to-import DXF blocks.
+- [City of Red Deer Design Guidelines](https://www.reddeer.ca/media/reddeerca/city-services/engineering/publications/Design-Guidelines.pdf), which refer to Appendix A digital drawing standards for construction-drawing symbols.
+
+These are jurisdiction-specific references, not evidence of one universal Alberta symbol set. Calgary's page notes third-party copyright in parts of its standard; verify terms and permissions before distributing any derived symbol library.
+
 ### Point-symbol rotation
 
 For a point asset, open **Map Fields…**, check **Rotate point symbols from a GIS field**, and choose a source column containing degrees. Select the source convention: counterclockwise or clockwise, measured from east or north. Set **Unrotated symbol reference** to the direction the unrotated CAD symbol itself points, measured counterclockwise from east: east = 0°, north = 90°. For example, a north-facing symbol driven by compass bearings should use **clockwise from north** and a **90°** symbol reference. Verify the actual symbol and source convention before relying on the drawing.
@@ -320,7 +332,7 @@ SS-MNHL-LBL    Sewer manhole asset ID labels
 
 ## Adding a New Asset Type
 
-Edit only `gis_to_cad/asset_config.py` — append a new `AssetTypeDef` entry to `ASSET_REGISTRY` at the bottom of the appropriate system section. No other files need to be changed; the UI and exporter discover all types automatically from the registry.
+Append a new `AssetTypeDef` entry to `ASSET_REGISTRY` in `gis_to_cad/asset_config.py`. The UI and exporter discover registered types automatically. A point asset must use a block already defined in `_define_blocks()` in `dxf_exporter.py`; a new block shape also requires a change there.
 
 ```python
 AssetTypeDef(
@@ -346,9 +358,10 @@ AssetTypeDef(
 - **2D only.** Z coordinates are read but stripped; the DXF output is flat 2D.
 - **Unsupported geometry.** Curved geometries and multipart points are skipped with a warning. Null, empty, incompatible, degenerate and nonfinite geometries are also reported; other geometry validity issues may still need source-data checks. Invalid polygon topology is reported, but its outline is exported when possible.
 - **One label per pipe segment.** Multi-part geometries are labelled on the first usable part only.
-- **Annotation feature classes** (ArcGIS text layers) are not yet converted — this feature is in progress.
+- **Annotation feature classes** (ArcGIS text layers) are not yet converted.
 - **Rotation applies to point symbols only.** Verify the source angle convention and each symbol's unrotated reference before export.
-- **No polygon support.** Assets with polygon geometry (detention ponds, reservoir footprints) are skipped.
+- **Polygon limitations.** Custom polygon assets export boundary outlines and interior rings, but do not support fills, labels or a separate private rendering state. Built-in assets such as the storage vault are point symbols, not polygon types.
+- **Built-in symbol customization is not yet available.** Current hydrant and valve shapes are generic; verify them against the project's applicable CAD standard.
 
 ---
 
@@ -366,6 +379,7 @@ This project demonstrates that complex, domain-specific GIS tooling can be produ
 
 Contributions are welcome. The most useful areas for contribution are:
 
+- Configurable built-in symbol libraries and tests against permitted regional CAD examples
 - Additional tests of symbol-rotation conventions and CAD interoperability
 - Annotation feature class → DXF text conversion
 - Additional CAD viewers and GIS XDATA inspection workflows
