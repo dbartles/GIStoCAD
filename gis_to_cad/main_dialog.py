@@ -28,6 +28,16 @@ from .asset_config import (
 
 # ── Export worker thread ───────────────────────────────────────────────────────
 
+def _log_worker_error(error):
+    import traceback
+    try:
+        from qgis.core import Qgis, QgsMessageLog
+        QgsMessageLog.logMessage(traceback.format_exc(), "GIS to CAD", Qgis.Critical)
+    except Exception:
+        pass
+    return f"{type(error).__name__}: {error}"
+
+
 class ExportWorker(QThread):
     progress = pyqtSignal(str, int)
     succeeded = pyqtSignal(list)
@@ -42,16 +52,29 @@ class ExportWorker(QThread):
             from .dxf_exporter import export_to_dxf
             warnings = export_to_dxf(self.config, progress_cb=self.progress.emit)
         except Exception as e:
-            # Keep a detailed local diagnostic while presenting a concise error.
-            import traceback
-            try:
-                from qgis.core import Qgis, QgsMessageLog
-                QgsMessageLog.logMessage(traceback.format_exc(), "GIS to CAD", Qgis.Critical)
-            except Exception:
-                pass
-            self.failed.emit(f"{type(e).__name__}: {e}")
+            self.failed.emit(_log_worker_error(e))
         else:
             self.succeeded.emit(warnings)
+
+
+class AttributeCsvWorker(QThread):
+    progress = pyqtSignal(str, int)
+    succeeded = pyqtSignal(list)
+    failed = pyqtSignal(str)
+
+    def __init__(self, dxf_path, csv_path):
+        super().__init__()
+        self.dxf_path = dxf_path
+        self.csv_path = csv_path
+
+    def run(self):
+        try:
+            from .attribute_csv import export_xdata_csv
+            export_xdata_csv(self.dxf_path, self.csv_path, self.progress.emit)
+        except Exception as e:
+            self.failed.emit(_log_worker_error(e))
+        else:
+            self.succeeded.emit([])
 
 
 # ── Per-asset row widget ───────────────────────────────────────────────────────
@@ -71,6 +94,8 @@ class AssetRow(QWidget):
         self._label_settings   = None  # None preserves existing default labels
         self._arrow_size       = None  # None inherits the global arrow size
         self._lineweights      = None  # None inherits global CAD lineweights
+        self._rotation_settings = None  # Explicit opt-in; old setups remain unrotated
+        self._attribute_settings = None  # Explicit opt-in to GIS XDATA
         self._layer_columns    = []
 
         self._build_ui(gpkg_layers)
@@ -161,12 +186,16 @@ class AssetRow(QWidget):
             abandoned_vals=self._abandoned_vals,
             public_owner_vals=self._public_owner_vals,
             parent=self,
+            rotation_settings=self._rotation_settings,
+            attribute_settings=self._attribute_settings,
         )
         if dlg.exec_() == FieldMappingDialog.Accepted:
             self._field_map         = dlg.get_field_map()
             self._dashed_vals       = dlg.get_dashed_vals()
             self._abandoned_vals    = dlg.get_abandoned_vals()
             self._public_owner_vals = dlg.get_public_owner_vals()
+            self._rotation_settings = dlg.get_rotation_settings()
+            self._attribute_settings = dlg.get_attribute_settings()
 
     def _open_label_dialog(self):
         from qgis.core import QgsFeatureRequest, QgsVectorLayer
@@ -224,6 +253,12 @@ class AssetRow(QWidget):
     def get_lineweights(self):
         return deepcopy(self._lineweights)
 
+    def get_rotation_settings(self):
+        return deepcopy(self._rotation_settings)
+
+    def get_attribute_settings(self):
+        return deepcopy(self._attribute_settings)
+
     def set_lineweights(self, settings):
         self._lineweights = deepcopy(settings)
 
@@ -276,6 +311,8 @@ class AssetRow(QWidget):
         self._label_settings = None
         self._arrow_size = None
         self._lineweights = None
+        self._rotation_settings = None
+        self._attribute_settings = None
 
     def load_from_dict(self, d: dict):
         """Restore all state from a saved config dict for this asset."""
@@ -292,6 +329,8 @@ class AssetRow(QWidget):
         self._label_settings = deepcopy(d.get("label_settings"))
         self._arrow_size = deepcopy(d.get("arrow_size"))
         self._lineweights = deepcopy(d.get("lineweights"))
+        self._rotation_settings = deepcopy(d.get("rotation_settings"))
+        self._attribute_settings = deepcopy(d.get("attribute_settings"))
 
     def to_dict(self) -> dict:
         """Serialise all state to a dict for saving."""
@@ -302,6 +341,8 @@ class AssetRow(QWidget):
             "label_settings":   self.get_label_settings(),
             "arrow_size":       self.get_arrow_size(),
             "lineweights":      self.get_lineweights(),
+            "rotation_settings": self.get_rotation_settings(),
+            "attribute_settings": self.get_attribute_settings(),
             "dashed_vals":      self.get_dashed_vals(),
             "abandoned_vals":   self.get_abandoned_vals(),
             "public_owner_vals": self.get_public_owner_vals(),
@@ -327,6 +368,7 @@ class MainDialog(QDialog):
         self._worker = None
         self._export_result = None
         self._export_output = ""
+        self._operation_label = "DXF"
 
         self._build_ui()
         self._mark_clean()
@@ -551,6 +593,10 @@ class MainDialog(QDialog):
 
         # ── Action buttons ─────────────────────────────────────────────────────
         btn_row = QHBoxLayout()
+        self._csv_btn = QPushButton("Extract GIS Attributes to CSV…")
+        self._csv_btn.setToolTip("Extract embedded GIS XDATA from an existing DXF into a separate CSV.")
+        self._csv_btn.clicked.connect(self._start_csv_export)
+        btn_row.addWidget(self._csv_btn)
         self._export_btn = QPushButton("Export to DXF")
         self._export_btn.setDefault(True)
         self._export_btn.clicked.connect(self._start_export)
@@ -876,6 +922,21 @@ class MainDialog(QDialog):
             QMessageBox.warning(self, "Invalid Lineweights", "\n".join(weight_errors))
             return
 
+        from .interoperability import validate_attribute_settings, validate_rotation_settings
+        interop_errors = []
+        for key, asset_cfg in cfg.get("assets", {}).items():
+            rotation = asset_cfg.get("rotation_settings")
+            rotation_field = rotation.get("field") if isinstance(rotation, dict) else None
+            attrs = asset_cfg.get("attribute_settings")
+            fields = attrs.get("fields", []) if isinstance(attrs, dict) else []
+            interop_errors.extend(f"{key}: {error}" for error in
+                                  validate_rotation_settings(rotation, [rotation_field]))
+            interop_errors.extend(f"{key}: {error}" for error in
+                                  validate_attribute_settings(attrs, fields if isinstance(fields, list) else []))
+        if interop_errors:
+            QMessageBox.warning(self, "Invalid GIS Settings", "\n".join(interop_errors))
+            return False
+
         if cfg.get("dxf_units") == 3:
             choice = QMessageBox.question(
                 self, "Confirm Legacy DXF Units",
@@ -1056,6 +1117,22 @@ class MainDialog(QDialog):
         if label_errors:
             QMessageBox.warning(self, "Invalid Label Settings", "\n".join(label_errors))
             return
+
+        from .interoperability import validate_attribute_settings, validate_rotation_settings
+        interop_errors = []
+        for row in enabled_assets.values():
+            rotation = row.get_rotation_settings()
+            attrs = row.get_attribute_settings()
+            columns = row._read_columns(row.get_layer_name()) if rotation or attrs else []
+            errors = (validate_rotation_settings(rotation, columns) +
+                      validate_attribute_settings(attrs, columns))
+            if rotation is not None and row.asset_def.geometry_type != "point":
+                errors.append("Symbol rotation is supported only for point assets.")
+            if errors:
+                interop_errors.append(f"{row.asset_def.display_name}: " + "; ".join(errors))
+        if interop_errors:
+            QMessageBox.warning(self, "Invalid GIS Settings", "\n".join(interop_errors))
+            return
         if os.path.lexists(out):
             choice = QMessageBox.question(
                 self, "Replace Existing DXF?",
@@ -1083,6 +1160,8 @@ class MainDialog(QDialog):
                     "label_settings":   row.get_label_settings(),
                     "arrow_size":       row.get_arrow_size(),
                     "lineweights":      row.get_lineweights(),
+                    "rotation_settings": row.get_rotation_settings(),
+                    "attribute_settings": row.get_attribute_settings(),
                     "dashed_vals":      row.get_dashed_vals(),
                     "abandoned_vals":   row.get_abandoned_vals(),
                     "public_owner_vals": row.get_public_owner_vals(),
@@ -1091,13 +1170,48 @@ class MainDialog(QDialog):
             },
         }
 
+        self._launch_worker(ExportWorker(config), out, "DXF")
+
+    def _start_csv_export(self):
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.warning(self, "Export In Progress", "Please wait for the current export to finish.")
+            return
+        dxf_path, _ = QFileDialog.getOpenFileName(
+            self, "Select DXF with GIS Attributes", self._out_edit.text().strip(),
+            "AutoCAD DXF (*.dxf);;All files (*)")
+        if not dxf_path:
+            return
+        suggested = os.path.splitext(dxf_path)[0] + ".attributes.csv"
+        csv_path, _ = QFileDialog.getSaveFileName(
+            self, "Save GIS Attributes CSV", suggested, "CSV files (*.csv);;All files (*)")
+        if not csv_path:
+            return
+        if not csv_path.lower().endswith(".csv"):
+            csv_path += ".csv"
+        from .attribute_csv import validate_csv_paths
+        try:
+            validate_csv_paths(dxf_path, csv_path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Invalid CSV Paths", str(e))
+            return
+        if os.path.lexists(csv_path):
+            choice = QMessageBox.question(
+                self, "Replace Existing CSV?",
+                f"The output already exists:\n\n{csv_path}\n\nReplace it after successful extraction?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if choice != QMessageBox.Yes:
+                return
+        self._launch_worker(AttributeCsvWorker(dxf_path, csv_path), csv_path, "CSV")
+
+    def _launch_worker(self, worker, output_path, label):
         self._export_btn.setEnabled(False)
+        self._csv_btn.setEnabled(False)
         self._progress_bar.setVisible(True)
         self._progress_bar.setValue(0)
         self._export_result = None
-        self._export_output = out
-
-        self._worker = ExportWorker(config)
+        self._export_output = output_path
+        self._operation_label = label
+        self._worker = worker
         self._worker.progress.connect(self._on_progress)
         self._worker.succeeded.connect(self._on_export_succeeded)
         self._worker.failed.connect(self._on_export_failed)
@@ -1120,11 +1234,12 @@ class MainDialog(QDialog):
         result = self._export_result
         self._worker = None
         self._export_btn.setEnabled(True)
+        self._csv_btn.setEnabled(True)
         if result is None or result[0] == "error":
             error = result[1] if result else "The export worker stopped without a result."
             self._progress_bar.setVisible(False)
             self._status_lbl.setText("Export failed.")
-            QMessageBox.critical(self, "Export Failed", f"DXF export did not complete:\n\n{error}")
+            QMessageBox.critical(self, "Export Failed", f"{self._operation_label} export did not complete:\n\n{error}")
             return
 
         self._progress_bar.setValue(100)
@@ -1132,13 +1247,13 @@ class MainDialog(QDialog):
         if warnings:
             QMessageBox.warning(
                 self, "Export Complete (with warnings)",
-                f"DXF saved to:\n{self._export_output}\n\nWarnings:\n" +
+                f"{self._operation_label} saved to:\n{self._export_output}\n\nWarnings:\n" +
                 "\n".join(f"• {w}" for w in warnings)
             )
             self._status_lbl.setText("Export complete with warnings.")
         else:
             QMessageBox.information(self, "Export Complete",
-                                    f"DXF successfully saved to:\n{self._export_output}")
+                                    f"{self._operation_label} successfully saved to:\n{self._export_output}")
             self._status_lbl.setText("Export complete.")
 
 

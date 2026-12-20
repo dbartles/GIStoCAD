@@ -111,6 +111,8 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
                               label_settings    dict|None per-asset text settings
                               arrow_size        dict|None per-asset size override
                               lineweights       dict|None per-asset CAD overrides
+                              rotation_settings dict|None point rotation field/convention
+                              attribute_settings dict|None opt-in GIS XDATA fields
                             }
         custom_assets list  optional — user-defined asset type dicts (see
                               asset_config.build_custom_asset_def); their keys
@@ -118,6 +120,8 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
     """
     from .asset_config import migrate_water_main_config
     from .arrow_settings import validate_arrow_size
+    from .interoperability import (APPID, make_xdata_tags, rotation_degrees,
+                                   validate_attribute_settings, validate_rotation_settings)
     config, warnings = migrate_water_main_config(config)
     validate_export_paths(config.get("gpkg_path"), config.get("output_path"))
     global_arrow_size = config.get("arrow_size")
@@ -146,6 +150,9 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
     progress("Defining layers and symbols…", 5)
     _setup_layers(doc, config, custom_defs, warnings)
     _define_blocks(doc)
+    if any(asset.get("enabled") and asset.get("attribute_settings") is not None
+           for asset in config.get("assets", {}).values()):
+        doc.appids.add(APPID)
 
     gpkg = config["gpkg_path"]
     assets = config.get("assets", {})
@@ -190,6 +197,22 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
         if asset_def is None:
             warnings.append(f"{key}: not found in ASSET_REGISTRY — skipped.")
             continue
+        rotation_settings = asset_cfg.get("rotation_settings")
+        attribute_settings = asset_cfg.get("attribute_settings")
+        interop_errors = (validate_rotation_settings(rotation_settings, available_cols) +
+                          validate_attribute_settings(attribute_settings, available_cols))
+        if rotation_settings is not None and asset_def.geometry_type != "point":
+            interop_errors.append("Symbol rotation is supported only for point assets.")
+        if interop_errors:
+            raise ValueError(f"{key} ({layer_name}): " + "; ".join(interop_errors))
+        source_fields = list(vlayer.fields())
+        if attribute_settings is None:
+            metadata_fields = None
+        elif attribute_settings["mode"] == "all":
+            metadata_fields = source_fields
+        else:
+            by_name = {field.name(): field for field in source_fields}
+            metadata_fields = [by_name[name] for name in attribute_settings["fields"]]
 
         lbl_height = config.get("label_height", 1.0)
         text_height = (label_settings.get("height") or lbl_height
@@ -219,6 +242,7 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
         skipped = Counter()
         partial_parts = 0
         invalid_polygon_count = 0
+        invalid_rotation_count = 0
         for feature in vlayer.getFeatures():
             geom = feature.geometry()
             if geom is None or geom.isNull() or geom.isEmpty():
@@ -260,27 +284,46 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
             bad_parts = 0
             skip_reason = "degenerate or nonfinite geometry"
             invalid_polygon = (asset_def.geometry_type == "polygon" and not geom.isGeosValid())
+            invalid_rotation = False
+            rotation = 0.0
+            if rotation_settings is not None:
+                try:
+                    rotation = rotation_degrees(feature[rotation_settings["field"]],
+                                                rotation_settings["convention"],
+                                                rotation_settings.get("base_angle", 0.0))
+                except ValueError:
+                    invalid_rotation = True
+
+            metadata_cache = []
+            def attach_metadata(entity):
+                if metadata_fields is not None:
+                    if not metadata_cache:
+                        metadata_cache.extend(make_xdata_tags(key, layer_name, feature, metadata_fields))
+                    entity.set_xdata(APPID, metadata_cache)
             if asset_def.geometry_type == "line":
                 written, bad_parts = _add_pipe(
                     msp, geom, asset_def, is_abandoned, is_private,
                     fval, lbl_height, arrow_min_length, asset_direction,
                     is_custom=key in custom_defs, label_text=label_text,
                     text_height=text_height, include_abandoned=include_abandoned,
-                    arrow_size=effective_arrow_size)
+                    arrow_size=effective_arrow_size, on_entity=attach_metadata)
             elif asset_def.geometry_type == "polygon":
-                written, bad_parts = _add_polygon(msp, geom, asset_def, is_abandoned)
+                written, bad_parts = _add_polygon(msp, geom, asset_def, is_abandoned,
+                                                 on_entity=attach_metadata)
             else:
                 if label_text is None:
                     label_text = _make_point_label(asset_def, fval)
                 written, skip_reason = _add_point_asset(
-                    msp, geom, asset_def, is_abandoned,
-                    sym_scale, text_height, label_text, include_abandoned)
+                    msp, geom, asset_def, is_abandoned, sym_scale, text_height,
+                    label_text, include_abandoned, rotation=rotation, on_entity=attach_metadata)
 
             if written:
                 count += 1
                 partial_parts += bad_parts
                 if invalid_polygon:
                     invalid_polygon_count += 1
+                if invalid_rotation:
+                    invalid_rotation_count += 1
             else:
                 skipped[skip_reason] += 1
 
@@ -294,6 +337,9 @@ def export_to_dxf(config: Dict[str, Any], progress_cb: Optional[Callable] = None
         if invalid_polygon_count:
             warnings.append(f"{key} ({layer_name}): {invalid_polygon_count} polygon(s) have invalid topology; "
                             "their outlines were exported. Review the source geometry.")
+        if invalid_rotation_count:
+            warnings.append(f"{key} ({layer_name}): {invalid_rotation_count} point(s) had missing or invalid "
+                            "rotation values and used 0° CAD rotation.")
         if count == 0 and not skipped:
             warnings.append(f"{key} ({layer_name}): no features were available to export.")
         progress(f"  → {count} features written; {sum(skipped.values())} skipped", pct)
@@ -531,7 +577,7 @@ def _add_pipe(msp, geom, asset_def, is_abandoned: bool, is_private: bool,
               fval, label_height: float, arrow_min_length: float = 0.0,
               arrow_direction: str = "off", is_custom: bool = False,
               label_text=None, text_height=None, include_abandoned: bool = False,
-              arrow_size=None):
+              arrow_size=None, on_entity=None):
     """Write pipe geometry and labels; optional arrows follow geometry direction.
 
     Direction must be explicitly enabled. Custom assets use ``arrow_at_end``;
@@ -559,7 +605,9 @@ def _add_pipe(msp, geom, asset_def, is_abandoned: bool, is_private: bool,
                 or not all(math.isfinite(x) and math.isfinite(y) for x, y in coords)):
             bad_parts += 1
             continue
-        msp.add_lwpolyline(coords, dxfattribs={"layer": line_layer})
+        entity = msp.add_lwpolyline(coords, dxfattribs={"layer": line_layer})
+        if on_entity:
+            on_entity(entity)
         if first_coords is None:
             first_coords = coords
 
@@ -653,35 +701,33 @@ def _add_pipe_label(msp, coords, text, layer, height):
     )
 
 
-def _draw_custom_shape(msp, x, y, shape: str, scale: float, layer: str):
-    """Draw a simple point symbol inline for custom assets.
-    Base geometry is ~1 unit across; ``scale`` matches the block-insert
-    scale used for built-in symbols (2× label height)."""
+def _draw_custom_shape(msp, x, y, shape: str, scale: float, layer: str, rotation: float = 0.0):
+    """Draw rotated inline point geometry and return its source-asset entities."""
     s = scale
     d = {"layer": layer}
+    angle = math.radians(rotation)
+    cosine, sine = math.cos(angle), math.sin(angle)
+
+    def point(dx, dy):
+        return (x + s * (dx * cosine - dy * sine), y + s * (dx * sine + dy * cosine))
+
     if shape == "circle":
-        msp.add_circle((x, y), radius=0.45 * s, dxfattribs=d)
-    elif shape == "square":
-        msp.add_lwpolyline(
-            [(x - 0.4 * s, y - 0.4 * s), (x + 0.4 * s, y - 0.4 * s),
-             (x + 0.4 * s, y + 0.4 * s), (x - 0.4 * s, y + 0.4 * s)],
-            close=True, dxfattribs=d)
+        return [msp.add_circle((x, y), radius=0.45 * s, dxfattribs=d)]
+    if shape == "square":
+        vertices = [(-0.4, -0.4), (0.4, -0.4), (0.4, 0.4), (-0.4, 0.4)]
     elif shape == "triangle":
-        msp.add_lwpolyline(
-            [(x, y + 0.45 * s), (x - 0.42 * s, y - 0.35 * s),
-             (x + 0.42 * s, y - 0.35 * s)],
-            close=True, dxfattribs=d)
+        vertices = [(0, 0.45), (-0.42, -0.35), (0.42, -0.35)]
     elif shape == "diamond":
-        msp.add_lwpolyline(
-            [(x, y + 0.45 * s), (x + 0.4 * s, y),
-             (x, y - 0.45 * s), (x - 0.4 * s, y)],
-            close=True, dxfattribs=d)
+        vertices = [(0, 0.45), (0.4, 0), (0, -0.45), (-0.4, 0)]
     elif shape == "cross":
-        msp.add_line((x - 0.4 * s, y - 0.4 * s), (x + 0.4 * s, y + 0.4 * s), dxfattribs=d)
-        msp.add_line((x - 0.4 * s, y + 0.4 * s), (x + 0.4 * s, y - 0.4 * s), dxfattribs=d)
+        return [msp.add_line(point(-0.4, -0.4), point(0.4, 0.4), dxfattribs=d),
+                msp.add_line(point(-0.4, 0.4), point(0.4, -0.4), dxfattribs=d)]
+    else:
+        return []
+    return [msp.add_lwpolyline([point(dx, dy) for dx, dy in vertices], close=True, dxfattribs=d)]
 
 
-def _add_polygon(msp, geom, asset_def, is_abandoned: bool):
+def _add_polygon(msp, geom, asset_def, is_abandoned: bool, on_entity=None):
     """Write polygon outlines (custom area assets) to the state layer."""
     base = asset_def.cad_layer
     poly_layer = f"{base}-ABN" if is_abandoned else base
@@ -706,8 +752,10 @@ def _add_polygon(msp, geom, asset_def, is_abandoned: bool):
                 if index == 0:
                     break  # Never write holes without a valid exterior ring.
                 continue
-            msp.add_lwpolyline(coords, close=True,
-                               dxfattribs={"layer": poly_layer})
+            entity = msp.add_lwpolyline(coords, close=True,
+                                        dxfattribs={"layer": poly_layer})
+            if on_entity:
+                on_entity(entity)
             written = True
     return written, bad_parts
 
@@ -727,7 +775,8 @@ def _make_point_label(asset_def, fval) -> str:
 
 def _add_point_asset(msp, geom, asset_def, is_abandoned: bool,
                      sym_scale: float, label_height: float, label_text: str,
-                     include_abandoned: bool = False):
+                     include_abandoned: bool = False, rotation: float = 0.0,
+                     on_entity=None):
     """Insert block reference and optional label for a point asset."""
     geom_type = QgsWkbTypes.geometryType(geom.wkbType())
     if geom_type != QgsWkbTypes.PointGeometry:
@@ -747,17 +796,22 @@ def _add_point_asset(msp, geom, asset_def, is_abandoned: bool,
     asset_layer = f"{asset_def.cad_layer}-ABN" if is_abandoned else asset_def.cad_layer
 
     if has_block:
-        msp.add_blockref(
+        entities = [msp.add_blockref(
             asset_def.symbol_name,
             insert=(x, y),
             dxfattribs={
-                "layer":  asset_layer,
-                "xscale": sym_scale,
-                "yscale": sym_scale,
+                "layer":    asset_layer,
+                "xscale":   sym_scale,
+                "yscale":   sym_scale,
+                "rotation": rotation,
             },
-        )
+        )]
     else:
-        _draw_custom_shape(msp, x, y, asset_def.symbol_shape, sym_scale, asset_layer)
+        entities = _draw_custom_shape(msp, x, y, asset_def.symbol_shape, sym_scale,
+                                      asset_layer, rotation)
+    if on_entity:
+        for entity in entities:
+            on_entity(entity)
 
     # Point labels are placed to the right of the symbol, not rotated.
     if label_text and (include_abandoned or not is_abandoned):

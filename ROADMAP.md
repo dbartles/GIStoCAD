@@ -108,10 +108,13 @@ confirm before coding; no single CAD lineweight convention fits every client.
 
 ### 9. CAD interoperability enhancements
 
-- [ ] Add symbol rotation from a mapped GIS field with documented angle conventions.
+- [x] Add opt-in point-symbol rotation from a GIS field with documented angle conventions and symbol reference.
+- [x] Embed selected or all GIS fields in DXF XDATA with safe size checks and source identity.
+- [x] Provide optional CSV extraction from the original DXF for attribute inspection.
+- [x] Preserve rotation and attribute choices in setup profiles; keep older setups opted out.
+- [x] Test typed values, multipart entities, rotation, CSV extraction and failure safety.
 - [ ] Support configurable CAD layer names per asset type.
-- [ ] Evaluate GIS attribute passthrough using DXF XDATA or another interoperable mechanism.
-- [ ] Test representative output in target CAD applications and document limitations.
+- [ ] Verify XDATA display and round-trip preservation in target CAD applications; do not assume LibreCAD preserves it.
 
 ## Priority 3 — Documentation and distribution
 

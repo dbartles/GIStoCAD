@@ -23,7 +23,8 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 - **Optional line-direction arrows** with configurable global and per-asset size; off by default because geometry direction does not establish flow
 - **Custom asset types** — create your own named asset (point, line or polygon), map its attributes, set its symbology, and save it with your setup file
 - **Asset ID labels** for select point features (hydrants, manholes, oil & grit separators, drywells)
-- **Point symbols** drawn as reusable DXF blocks (hydrants, valves, manholes, catch basins, etc.)
+- **Point symbols** drawn as reusable DXF blocks, with optional GIS-field rotation
+- **Opt-in GIS attribute passthrough** as DXF XDATA, plus optional CSV extraction
 - **Per-asset field mapping** — map any GIS column to its logical role in the export
 - **Save / load configuration** — store your full setup as a `.gis2cad.json` file, remember the last used setup, and protect unsaved changes when closing
 
@@ -96,9 +97,9 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | Save / load configuration (.gis2cad.json) | ✅ Complete |
 | Background thread export with progress bar | ✅ Complete |
 | Expandable asset type registry | ✅ Complete |
-| Symbol rotation field (valves, catch basins) | 🔧 In Progress |
+| Point-symbol rotation from GIS fields | ✅ Complete |
 | ArcGIS annotation feature class → DXF text | 🔧 In Progress |
-| GIS attributes written to DXF entity XDATA | 🔧 In Progress |
+| Opt-in GIS attributes in DXF XDATA; optional CSV extraction | ✅ Complete |
 | Custom CAD layer name overrides per asset | 📋 Planned |
 | Polygon geometry support (ponds, basins) | 📋 Planned |
 | Icon for QGIS toolbar | 📋 Planned |
@@ -177,6 +178,8 @@ plugins/
     ├── arrow_settings.py
     ├── lineweight_dialog.py
     ├── lineweight_settings.py
+    ├── interoperability.py
+    ├── attribute_csv.py
     ├── asset_config.py
     └── dxf_exporter.py
 ```
@@ -207,7 +210,7 @@ A new menu item **GIS to CAD → Export Utilities to CAD…** will appear, along
 4. **Enable and configure each asset type:**
    - Check the box to include an asset type in the export
    - Choose the GeoPackage layer for that asset from the dropdown
-   - Click **Map Fields…** to map GIS column names to their roles (diameter, material, life status, ownership, asset ID, etc.)
+   - Click **Map Fields…** to map GIS column names to their roles (diameter, material, life status, ownership, asset ID, etc.). For points, this also offers optional symbol rotation. For any asset, it offers opt-in GIS attribute embedding.
    - For line and point assets, click **Labels…** to use the defaults, disable labels, or customize their fields and size.
    - In the field mapping dialog, set the symbolization rules:
      - Which LIFESTATUS values → private / dashed line
@@ -237,7 +240,25 @@ Choose a source layer, then click **Labels…** for a line or point asset. Selec
 
 Empty field values are omitted; if all selected fields are empty, no label is written. Missing selected fields must be corrected before export. Label settings are stored per asset in the `.gis2cad.json` setup; older setups retain their original label behavior. Custom point and line assets support the same settings. Polygon labels are not yet supported.
 
-These labels are CAD text, not embedded GIS attributes. The full GIS attribute table is not currently written to the DXF.
+Labels are CAD text; they do not themselves preserve GIS attributes. Use the separate opt-in XDATA setting below when attributes are needed.
+
+### Point-symbol rotation
+
+For a point asset, open **Map Fields…**, check **Rotate point symbols from a GIS field**, and choose a source column containing degrees. Select the source convention: counterclockwise or clockwise, measured from east or north. Set **Unrotated symbol reference** to the direction the unrotated CAD symbol itself points, measured counterclockwise from east: east = 0°, north = 90°. For example, a north-facing symbol driven by compass bearings should use **clockwise from north** and a **90°** symbol reference. Verify the actual symbol and source convention before relying on the drawing.
+
+Rotation applies to built-in blocks and custom point shapes. A circle or symmetric shape may look unchanged. Missing or invalid source angles leave the symbol at 0° CAD rotation and are reported in the export warnings. Labels are not rotated with point symbols. Rotation is off for older setups unless explicitly enabled.
+
+### GIS attribute passthrough and CSV
+
+For each asset, open **Map Fields…**, check **Embed GIS attributes in DXF (XDATA)**, and select specific source fields or **All source fields**. This is **off by default**. Chosen values, field types, source layer, feature ID and asset type are written to the source geometry's DXF entities under the `GIS_TO_CAD` application ID—not to label or arrow entities. Multipart features and polygon rings can produce multiple CAD entities with the same source identity. Source feature IDs can change when GIS datasets are rebuilt; include a stable asset ID field if needed.
+
+XDATA is hidden application data: it does **not** automatically appear in ordinary AutoCAD or LibreCAD Properties panels. CAD applications may ignore or discard it when saving; LibreCAD XDATA round-trip preservation has not been verified. Keep the original exported DXF and extract the CSV before editing it in another application.
+
+To inspect the data, click **Extract GIS Attributes to CSV…**, choose the original DXF, and choose a CSV output path. The extractor writes one row per field per DXF entity, including CAD handle, layer, source identity, field name and field type. `value_json` contains a JSON value; binary data is represented as base64. Spreadsheet-formula-like text in identifying columns is prefixed with an apostrophe. CAD handles may change after a drawing is edited.
+
+For developers, XDATA under `GIS_TO_CAD` consists of group-1000 strings: the first is `GIS_TO_CAD_V1`; concatenate the remaining strings and parse them as JSON. The JSON contains `version`, `asset_type`, `source_layer`, `feature_id` and an `attributes` list of `{name, type, value}` records. Dates and times are ISO strings; binary and nonfinite floating-point values use an object with `encoding` and `value` keys.
+
+XDATA has a limited size per entity. The exporter uses a conservative compatibility budget and fails without replacing the output if selected attributes are too large; choose fewer or shorter fields. Neither the DXF nor CSV encrypts the data—select fields carefully, especially for sensitive infrastructure. Both rotation and attribute choices are saved in `.gis2cad.json` profiles.
 
 ### Custom asset types
 
@@ -326,7 +347,7 @@ AssetTypeDef(
 - **Unsupported geometry.** Curved geometries and multipart points are skipped with a warning. Null, empty, incompatible, degenerate and nonfinite geometries are also reported; other geometry validity issues may still need source-data checks. Invalid polygon topology is reported, but its outline is exported when possible.
 - **One label per pipe segment.** Multi-part geometries are labelled on the first usable part only.
 - **Annotation feature classes** (ArcGIS text layers) are not yet converted — this feature is in progress.
-- **Symbol rotation** (e.g. valve orientation from a GIS rotation field) is not yet implemented — in progress.
+- **Rotation applies to point symbols only.** Verify the source angle convention and each symbol's unrotated reference before export.
 - **No polygon support.** Assets with polygon geometry (detention ponds, reservoir footprints) are skipped.
 
 ---
@@ -345,9 +366,9 @@ This project demonstrates that complex, domain-specific GIS tooling can be produ
 
 Contributions are welcome. The most useful areas for contribution are:
 
-- Symbol rotation field support
+- Additional tests of symbol-rotation conventions and CAD interoperability
 - Annotation feature class → DXF text conversion
-- XDATA / entity properties for GIS attribute passthrough
+- Additional CAD viewers and GIS XDATA inspection workflows
 - Additional asset type definitions in `asset_config.py`
 - Windows and macOS testing and documentation
 - An `icon.png` for the QGIS toolbar button
