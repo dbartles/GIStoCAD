@@ -4,7 +4,7 @@ A QGIS plugin that converts municipal utility infrastructure from a **GeoPackage
 
 Designed for GIS professionals at municipalities who need to produce utility drawings for construction contractors and engineering consultants.
 
-> **Prompt-engineered by Devin Bartley** using [Claude](https://claude.ai) (Anthropic).
+> **Prompt-engineered by Devin Bartley** using pi coding agent with various OpenRouter Paretocode models as well as [Claude](https://claude.ai) (Anthropic).
 > Licensed under the [MIT License](LICENSE) — free to use, modify, and distribute.
 
 ---
@@ -14,17 +14,18 @@ Designed for GIS professionals at municipalities who need to produce utility dra
 The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 
 - **Separate named layers** per utility system and asset type, following common municipal CAD layer conventions (`WM-PIPE-PUB`, `SS-MNHL`, `SW-CBSN-ABN`, etc.)
+- **Configurable CAD lineweights** globally or per asset, saved with the setup file
 - **Three rendering states** per asset:
   - Active public → solid line in system colour
   - Active private → dashed line in system colour
   - Abandoned / retired → dashed line in grey (ACI 8), following NCS/municipal CAD standards
-- **Pipe labels** showing diameter and material, rotated along the pipe centreline and offset to one side
-- **Flow-direction arrows** at the end of pipes longer than a configurable threshold (default 15 m)
+- **Configurable labels** for line and point assets: choose source fields, content and text height, with settings saved in your setup file
+- **Optional line-direction arrows** with configurable global and per-asset size; off by default because geometry direction does not establish flow
 - **Custom asset types** — create your own named asset (point, line or polygon), map its attributes, set its symbology, and save it with your setup file
 - **Asset ID labels** for select point features (hydrants, manholes, oil & grit separators, drywells)
 - **Point symbols** drawn as reusable DXF blocks (hydrants, valves, manholes, catch basins, etc.)
 - **Per-asset field mapping** — map any GIS column to its logical role in the export
-- **Save / load configuration** — store your full setup as a `.gis2cad.json` file and reload it for future exports without re-mapping every field
+- **Save / load configuration** — store your full setup as a `.gis2cad.json` file, remember the last used setup, and protect unsaved changes when closing
 
 ---
 
@@ -84,10 +85,11 @@ The plugin reads GIS data from a GeoPackage and writes a DXF file with:
 | GeoPackage layer reading | ✅ Complete |
 | DXF export (R2010 format) | ✅ Complete |
 | Per-utility layer naming | ✅ Complete |
+| Configurable CAD layer lineweights | ✅ Complete |
 | Public / private / abandoned rendering states | ✅ Complete |
 | Ownership field driving dashed-line logic | ✅ Complete |
-| Pipe labels (diameter + material, rotated) | ✅ Complete |
-| Flow-direction arrows on long pipes (> threshold) | ✅ Complete |
+| Configurable line and point labels | ✅ Complete |
+| Optional assumed line-direction arrows | ✅ Complete |
 | Point asset block symbols | ✅ Complete |
 | Asset ID labels on select point types | ✅ Complete |
 | Per-asset field mapping UI | ✅ Complete |
@@ -168,6 +170,13 @@ plugins/
     ├── gis_to_cad_plugin.py
     ├── main_dialog.py
     ├── field_mapping_dialog.py
+    ├── custom_asset_dialog.py
+    ├── label_settings_dialog.py
+    ├── label_settings.py
+    ├── arrow_settings_dialog.py
+    ├── arrow_settings.py
+    ├── lineweight_dialog.py
+    ├── lineweight_settings.py
     ├── asset_config.py
     └── dxf_exporter.py
 ```
@@ -199,6 +208,7 @@ A new menu item **GIS to CAD → Export Utilities to CAD…** will appear, along
    - Check the box to include an asset type in the export
    - Choose the GeoPackage layer for that asset from the dropdown
    - Click **Map Fields…** to map GIS column names to their roles (diameter, material, life status, ownership, asset ID, etc.)
+   - For line and point assets, click **Labels…** to use the defaults, disable labels, or customize their fields and size.
    - In the field mapping dialog, set the symbolization rules:
      - Which LIFESTATUS values → private / dashed line
      - Which LIFESTATUS values → abandoned / grey
@@ -206,9 +216,28 @@ A new menu item **GIS to CAD → Export Utilities to CAD…** will appear, along
 
 5. **Set export options:**
    - Output DXF path
-   - Coordinate units (metres, feet, mm) — must match your GeoPackage CRS
+   - Coordinate units (metres, feet, mm) — must match your GeoPackage CRS. This sets DXF unit metadata only; it does **not** reproject or rescale the coordinates.
    - Label height in coordinate units (e.g. `2.0` metres for a 1:1000 map gives 2 mm labels at plot scale)
-   - Flow arrow minimum pipe length (default `15.0`; pipes longer than this get a direction arrow at their end — set to `0` to disable)
+   - Line direction arrows are **off by default**. You may choose start → end or end → start for all enabled line layers after verifying their digitized directions. These arrows do **not** establish actual flow direction.
+   - Built-in arrow minimum length (default `15.0` coordinate units): when a direction is enabled, built-in line parts longer than this receive arrows. Set to `0` to disable arrows on built-in assets. Custom line assets use their own arrow checkbox instead, but also require the global direction setting.
+   - **Global Arrow Size** defaults to the legacy proportions based on global label height. Choose **Custom dimensions** to set independent tip-to-base length and full base width in drawing coordinate units. For example, an arrow 2 mm long on paper at 1:1000 needs a length of 2 metres in a metre-based drawing. Use **Arrow Size…** beside a line asset to override or inherit the global size. The setting controls arrow geometry, not plotted lineweight, and is saved with your setup.
+   - **Configure Lineweights…** sets global CAD layer lineweights and per-asset overrides, saved in your setup. CAD defaults are preserved unless you choose different values. The optional suggested starting point is 0.25 mm for active/private features and 0.18 mm for abandoned features and labels; it is an example, not a prescribed municipal standard.
+
+### CAD lineweights
+
+Lineweights specify plotted thickness in **millimetres**, regardless of the drawing's coordinate units. They are written to DXF layers; entities use BYLAYER, so pipe geometry and arrow dimensions do not change. In **Configure Lineweights…**, choose values for active public, private, abandoned and label layers. Per-asset overrides can use the global setting, a specific value or the CAD default. Private lineweights apply to line assets; active and abandoned values also apply to point symbols and polygon outlines.
+
+CAD viewer settings and plot styles can affect the visible or printed result. In LibreCAD, turn off **Draft Mode** if lineweights are not visible, and check **File → Print Preview** at your intended scale. If enabled assets share a CAD layer but have conflicting settings, the export warns that the first lineweight was used. Set compatible values or use distinct CAD layer names.
+
+Older setups without lineweight settings keep the previous CAD defaults. A custom lineweight changes CAD display/plot metadata; it does not embed GIS attributes or change the actual pipe width.
+
+### Customizing labels
+
+Choose a source layer, then click **Labels…** for a line or point asset. Select **Customize labels** to add and reorder any columns from that layer, set a separator, prefix or suffix, and preview the result from the first feature. Choose a per-asset text height in coordinate units or inherit the global height; the override does not change point symbol or arrow sizes. You can also include abandoned features or select **No labels**.
+
+Empty field values are omitted; if all selected fields are empty, no label is written. Missing selected fields must be corrected before export. Label settings are stored per asset in the `.gis2cad.json` setup; older setups retain their original label behavior. Custom point and line assets support the same settings. Polygon labels are not yet supported.
+
+These labels are CAD text, not embedded GIS attributes. The full GIS attribute table is not currently written to the DXF.
 
 ### Custom asset types
 
@@ -221,15 +250,25 @@ Every system tab has a **"+ Add Custom Asset…"** button at the top. It opens a
   - CAD layer name (auto-suggested from the asset name, editable)
   - ACI colour (named picker or any value 1–255)
   - **Points:** symbol shape — circle, square, triangle, diamond or cross
-  - **Lines:** optional flow-direction arrow at the end of each line, drawn on the same CAD layer as the line so it inherits the chosen colour
+  - **Lines:** optional arrow on each line, drawn on the same CAD layer so it inherits the chosen colour. Arrows appear only if a global line-direction setting is enabled; they follow geometry and do not verify flow.
 
 Custom assets behave exactly like built-in ones afterwards: enable them, check their mapping with *Map Fields…*, and export. They are stored in your `.gis2cad.json` setup file (top-level `custom_assets` key), so a saved setup recreates them when loaded — including on another machine.
 
-6. **Save your setup** — click **Save Setup…** to write a `.gis2cad.json` config file. Next time, use **Load Setup…** to restore everything without re-mapping fields.
+6. **Save your setup** — click **Save Setup…** to write a `.gis2cad.json` config file. Use **Load Setup…** to choose another setup. The plugin remembers the path of the last setup successfully saved or loaded and attempts to restore it automatically the next time the export dialog is created in the same QGIS profile. On first use, save or load a setup once to enable this.
+
+   If you close the export dialog with unsaved changes, choose **Save**, **Discard** or **Cancel**. Save opens the file picker; if saving fails or you cancel the picker, the dialog stays open. Discard restores the last saved or loaded state, or the initial defaults if no setup has been saved or loaded. Loading another setup also prompts before replacing unsaved changes.
+
+   Only the setup file path is stored in QGIS settings; the configuration remains in the JSON file. If the remembered file is missing, the plugin starts with defaults and shows a status message. If its GeoPackage or layers are unavailable, the plugin warns and retains the saved layer names rather than deleting them.
+
+   **QGIS shutdown and plugin disabling:** save your setup before exiting QGIS or disabling the plugin. The export dialog's prompt cannot guarantee that QGIS will cancel a host shutdown or plugin unload.
 
    Older setups with one enabled Water Transmission Main or Water Forcemain are loaded as Water Main, and use `WM-PIPE` CAD layers. If multiple water main types were enabled, the setup cannot be loaded automatically because Water Main selects one source layer. Make copies of the setup JSON and set `enabled` to `false` for all but one water main type in each copy, then load and export each separately. Alternatively, combine the source layers in the GeoPackage and select the combined layer.
 
-7. **Click Export to DXF** — a progress bar shows status. A success dialog appears when done.
+   Older setups without an arrow direction load with arrows **off**, even if they previously drew arrows. Re-enable them only after checking the direction of every source layer. Older setups without arrow sizes retain the original proportions based on global label height. If a setup contains unit code `3`, the plugin asks whether to load it as US Survey Feet: previous versions used `3` for survey feet, but DXF defines `3` as miles. Decline to cancel if survey feet was not intended.
+
+7. **Click Export to DXF** — a progress bar shows status. If the target DXF already exists, confirm before replacing it. The input GeoPackage cannot be used as the output, and the output filename must end in `.dxf`.
+
+   A successful export reports any missing mapped columns, skipped features or geometry issues. Some valid features can still be exported when others are skipped; check the warnings before using the drawing. If no features can be exported, no DXF is saved. If a write fails, the existing output is retained and the error is shown; details are also logged under **GIS to CAD** in QGIS's message log. Wait for an active export to finish before closing the dialog.
 
 ### Opening the DXF
 
@@ -284,7 +323,8 @@ AssetTypeDef(
 
 - **Input format is GeoPackage only.** If your data is in a File Geodatabase (`.gdb`), Shapefile, or PostGIS, export it to GeoPackage first using QGIS's built-in export tools.
 - **2D only.** Z coordinates are read but stripped; the DXF output is flat 2D.
-- **One label per pipe segment.** Multi-part geometries are labelled on the first part only.
+- **Unsupported geometry.** Curved geometries and multipart points are skipped with a warning. Null, empty, incompatible, degenerate and nonfinite geometries are also reported; other geometry validity issues may still need source-data checks. Invalid polygon topology is reported, but its outline is exported when possible.
+- **One label per pipe segment.** Multi-part geometries are labelled on the first usable part only.
 - **Annotation feature classes** (ArcGIS text layers) are not yet converted — this feature is in progress.
 - **Symbol rotation** (e.g. valve orientation from a GIS rotation field) is not yet implemented — in progress.
 - **No polygon support.** Assets with polygon geometry (detention ponds, reservoir footprints) are skipped.

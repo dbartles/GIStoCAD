@@ -50,7 +50,7 @@ class AssetTypeDef:
     # ── Custom-asset options (defaults preserve built-in behaviour) ─────────
     symbol_shape: str = ""                # point: "circle"|"square"|"triangle"|"diamond"|"cross"
                                           #        empty → use symbol_name block instead
-    arrow_at_end: bool = False            # line: draw flow arrow at end regardless of length
+    arrow_at_end: bool = False            # custom line: opt in to geometry-direction arrows
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────

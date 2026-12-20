@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from support import MemorySettings, close_without_prompt
+
 from gis_to_cad.asset_config import ASSET_REGISTRY, migrate_water_main_config
 
 
@@ -127,7 +129,7 @@ class ExportIntegrationTests(unittest.TestCase):
 
     def test_dialog_shows_updated_registry_and_preserves_custom_asset(self):
         from gis_to_cad.main_dialog import MainDialog
-        dialog = MainDialog()
+        dialog = MainDialog(settings=MemorySettings())
         self.assertIn('water_main', dialog._asset_rows)
         self.assertNotIn('water_transmission', dialog._asset_rows)
         self.assertNotIn('water_forcemain', dialog._asset_rows)
@@ -142,13 +144,13 @@ class ExportIntegrationTests(unittest.TestCase):
         self.assertIn('storm_forcemain', dialog._asset_rows)
         self.assertIn(custom_key, dialog._asset_rows)
         self.assertTrue(dialog._asset_rows[custom_key].is_enabled())
-        dialog.close()
+        close_without_prompt(dialog)
 
     def test_load_setup_migrates_or_warns_before_applying(self):
         from gis_to_cad.main_dialog import MainDialog
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'setup.json'
-            dialog = MainDialog()
+            dialog = MainDialog(settings=MemorySettings())
             cfg = {'assets': {'water_transmission': {'enabled': True,
                                                       'field_map': {'diameter': 'SIZE'}}}}
             path.write_text(json.dumps(cfg))
@@ -169,7 +171,7 @@ class ExportIntegrationTests(unittest.TestCase):
                 dialog._load_config()
                 warning.assert_called_once()
                 self.assertNotEqual(dialog._out_edit.text(), cfg['output_path'])
-            dialog.close()
+            close_without_prompt(dialog)
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@ Lets the user define a new asset type at runtime:
   • free-form name, system, geometry type (point / line / polygon)
   • GIS source layer + attribute (role → column) mappings
   • symbology: CAD layer name, ACI colour, point symbol shape,
-    and (for lines) an optional flow-direction arrow at the end —
+    and (for lines) an optional geometry-direction arrow —
     drawn on the same layer as the line, so it inherits the chosen colour
 
 The result is a plain JSON-serialisable dict that MainDialog stores,
@@ -143,9 +143,9 @@ class CustomAssetDialog(QDialog):
         self._line_opts = QGroupBox("")
         lo_form = QVBoxLayout(self._line_opts)
         self._arrow_chk = QCheckBox(
-            "Draw a flow-direction arrow at the end of each line.\n"
-            "The arrow is written on the same CAD layer as the line, "
-            "so it takes the colour selected above."
+            "Draw an arrow on each line when global direction arrows are enabled.\n"
+            "Arrows follow digitized geometry, not verified flow, and use "
+            "the same CAD layer and colour as the line."
         )
         lo_form.addWidget(self._arrow_chk)
         sym_form.addRow(self._line_opts)
